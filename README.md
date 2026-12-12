@@ -2,7 +2,7 @@
 
 **Manji Downloader** is a compliance-first, universal command-line (CLI) anime series and episodic media retrieval assistant. Built around a pluggable multi-site adapter architecture, it allows you to paste an anime series URL from any supported authorized source, interactively select episodes, OVAs, movies, or specials, filter by video quality and sorting criteria, and either download files locally or export batch links.
 
-> **Project status:** Phases 1–5 complete. `v0.1.0` is published on npm — `npx manji-downloader` and `npm install -g manji-downloader` both work. This is a mock-mode core: no production site adapter exists yet, and the first adapter remains blocked on an authorized source with a documented access method. PyPI is not published yet; see [docs/PUBLISHING.md](docs/PUBLISHING.md).
+> **Project status:** Phases 1–5 complete. `v0.1.1` is published on npm with provenance via OIDC trusted publishing — `npx manji-downloader` and `npm install -g manji-downloader` both work. This is a mock-mode core: no production site adapter exists yet, and the first adapter remains blocked on an authorized source with a documented access method. PyPI is pending trusted-publisher registration on `pypi.org`; see [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 ## 1. Overview
 

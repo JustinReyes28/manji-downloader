@@ -99,7 +99,7 @@ npm test
 npm pack --dry-run
 ```
 
-Then smoke-test `npx -y manji-downloader@<version> --version` on each supported OS family.
+Then smoke-test `npx -y manji-downloader@<version> version` on each supported OS family.
 
 ## 7. Security & Abuse Reporting
 

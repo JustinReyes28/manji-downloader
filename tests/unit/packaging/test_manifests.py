@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
 from scripts.build_platform_package import PLATFORMS, build_platform
 from scripts.check_versions import check, check_optional_dependencies, python_version
+from scripts.package_release_archives import package_archives
 
 pytestmark = pytest.mark.unit
 
@@ -116,3 +120,56 @@ def test_generated_platform_package_metadata(tmp_path: Path) -> None:
 def test_platform_package_rejects_unknown_name(tmp_path: Path) -> None:
     with pytest.raises(KeyError):
         build_platform("plan9-x64", tmp_path / "x", tmp_path, "0.1.0")
+
+
+def test_package_archives_creates_archives_and_checksums(tmp_path: Path) -> None:
+    platforms_dir = tmp_path / "platforms"
+    for name, spec in PLATFORMS.items():
+        platform_dir = platforms_dir / name
+        platform_dir.mkdir(parents=True)
+        (platform_dir / str(spec["binary"])).write_bytes(f"binary-{name}".encode())
+
+    out_dir = tmp_path / "release"
+    archives = package_archives(platforms_dir, "0.1.1", out_dir)
+    assert len(archives) == 5
+
+    checksum_file = out_dir / "SHA256SUMS.txt"
+    assert checksum_file.is_file()
+    checksum_lines = checksum_file.read_text(encoding="utf-8").splitlines()
+    assert len(checksum_lines) == 5
+
+    win_zip = out_dir / "manji-v0.1.1-win32-x64.zip"
+    assert win_zip.is_file()
+    with zipfile.ZipFile(win_zip) as zf:
+        assert set(zf.namelist()) == {
+            "manji-v0.1.1-win32-x64/manji.exe",
+            "manji-v0.1.1-win32-x64/README.md",
+            "manji-v0.1.1-win32-x64/LICENSE",
+        }
+        assert zf.read("manji-v0.1.1-win32-x64/manji.exe") == b"binary-win32-x64"
+
+    for name in ("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"):
+        tar_path = out_dir / f"manji-v0.1.1-{name}.tar.gz"
+        assert tar_path.is_file()
+        with tarfile.open(tar_path, "r:gz") as tf:
+            members = {member.name: member for member in tf.getmembers()}
+            prefix = f"manji-v0.1.1-{name}"
+            assert set(members) == {
+                f"{prefix}/manji",
+                f"{prefix}/README.md",
+                f"{prefix}/LICENSE",
+            }
+            assert members[f"{prefix}/manji"].mode & 0o111 != 0
+            assert (members[f"{prefix}/manji"].mode & 0o777) == 0o755
+
+    for line in checksum_lines:
+        digest_hex, filename = line.split("  ", 1)
+        actual_hex = hashlib.sha256((out_dir / filename).read_bytes()).hexdigest()
+        assert digest_hex == actual_hex
+
+
+def test_package_archives_raises_for_missing_binary(tmp_path: Path) -> None:
+    platforms_dir = tmp_path / "platforms"
+    platforms_dir.mkdir()
+    with pytest.raises(FileNotFoundError, match="Platform binary not found"):
+        package_archives(platforms_dir, "v0.1.1", tmp_path / "release")
