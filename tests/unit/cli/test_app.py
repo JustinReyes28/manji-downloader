@@ -48,7 +48,7 @@ def test_help_flag_shows_usage() -> None:
 
 def test_supported_commands_are_listed() -> None:
     result = runner.invoke(app, ["--help"])
-    for command in ("adapters", "info", "retrieve", "export-links", "version"):
+    for command in ("adapters", "audit", "info", "retrieve", "export-links", "version"):
         assert command in result.output
 
 
@@ -58,3 +58,94 @@ def test_error_rendering() -> None:
     with pytest.raises(SystemExit) as excinfo:
         _exit_with_error(UnsupportedSiteError("no adapter"))
     assert excinfo.value.code == 3
+
+
+def test_audit_offline_with_no_adapters(tmp_path) -> None:
+    cfg = tmp_path / "manji-config.yaml"
+    cfg.write_text("version: '1.0'\n", encoding="utf-8")
+    result = runner.invoke(app, ["--config", str(cfg), "audit"])
+    assert result.exit_code == 0, result.output
+    assert "Global compliance settings" in result.output
+    assert "No adapters registered or configured." in result.output
+
+
+def test_audit_unknown_site_exits_three(tmp_path) -> None:
+    cfg = tmp_path / "manji-config.yaml"
+    cfg.write_text("version: '1.0'\n", encoding="utf-8")
+    result = runner.invoke(app, ["--config", str(cfg), "audit", "--site", "missing"])
+    assert result.exit_code == 3
+
+
+def test_audit_with_registered_and_configured_adapters(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from rich.console import Console
+
+    from manji.cli import app as cli_app
+
+    monkeypatch.setattr(cli_app, "console", Console(width=220))
+
+    cookie = tmp_path / "alpha.txt"
+    cookie.write_text("alpha.test\tFALSE\t/\tFALSE\t0\tsid\tsecret-value\n", encoding="utf-8")
+    if sys.platform != "win32":
+        cookie.chmod(0o600)
+
+    cfg = tmp_path / "manji-config.yaml"
+    cfg.write_text(
+        f"""
+version: "1.0"
+site_adapters:
+  alpha:
+    enabled: true
+    base_domain: "alpha.test"
+    auth_mode: "cookie_session"
+    cookie_file: "{cookie.as_posix()}"
+    min_request_delay_seconds: 1.5
+  beta:
+    enabled: false
+    base_domain: "beta.test"
+""",
+        encoding="utf-8",
+    )
+    get_registry().register(StubAdapter(make_metadata("alpha", ("alpha.test",))))
+    result = runner.invoke(app, ["--config", str(cfg), "audit"])
+    assert result.exit_code == 0, result.output
+    assert "alpha" in result.output
+    assert "beta" in result.output
+    assert "1 cookie(s) loaded" in result.output
+    assert "secret-value" not in result.output
+
+
+def test_audit_fails_on_corrupt_cookie_file(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from rich.console import Console
+
+    from manji.cli import app as cli_app
+
+    monkeypatch.setattr(cli_app, "console", Console(width=220))
+
+    bad_cookie = tmp_path / "bad.txt"
+    bad_cookie.write_text("not-enough-columns\n", encoding="utf-8")
+    if sys.platform != "win32":
+        bad_cookie.chmod(0o600)
+
+    cfg = tmp_path / "manji-config.yaml"
+    cfg.write_text(
+        f"""
+version: "1.0"
+site_adapters:
+  alpha:
+    enabled: true
+    base_domain: "alpha.test"
+    auth_mode: "cookie_session"
+    cookie_file: "{bad_cookie.as_posix()}"
+""",
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["--config", str(cfg), "audit"])
+    assert result.exit_code == 4
+    assert "FAIL" in result.output
+    assert "invalid cookie file" in result.output

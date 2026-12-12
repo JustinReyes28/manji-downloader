@@ -14,11 +14,12 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from manji.adapters import get_registry
+from manji.adapters import AuthMode, SiteMetadata, get_registry
 from manji.app import RangeSelection, ResolvedPlan, Services
-from manji.config import AppConfig, LoadedConfig, load_config
+from manji.config import AppConfig, LoadedConfig, SiteAdapterConfig, load_config
 from manji.domain import CATEGORY_ORDER, Category
-from manji.errors import ConfigError, ManjiError, SelectionError
+from manji.errors import ConfigError, ManjiError, SelectionError, UnsupportedSiteError
+from manji.net.cookies import load_cookie_file
 from manji.selection.selector import SortCriterion
 from manji.version import BUILD_DATE, COMMIT, __version__
 
@@ -44,10 +45,15 @@ def set_services_factory(factory: ServicesFactory | None) -> None:
     _services_factory = factory
 
 
-def _build_services(loaded: LoadedConfig) -> Services:
+def _build_services(loaded: LoadedConfig, *, strict_cookies: bool = True) -> Services:
     if _services_factory is not None:
         return _services_factory(loaded)
-    return Services.build(loaded, registry=get_registry())
+    return Services.build(
+        loaded,
+        registry=get_registry(),
+        discover_plugins=True,
+        strict_cookies=strict_cookies,
+    )
 
 
 class ManjiApp(typer.Typer):
@@ -89,9 +95,9 @@ class CliState:
             return AppConfig()
         return self.loaded.config
 
-    def services(self) -> Services:
+    def services(self, *, strict_cookies: bool = True) -> Services:
         active = self.loaded or load_config(explicit=self.config_path)
-        return _build_services(active)
+        return _build_services(active, strict_cookies=strict_cookies)
 
 
 app = ManjiApp(
@@ -178,8 +184,14 @@ def version_command() -> None:
 
 @adapters_app.command("list")
 @guarded
-def adapters_list() -> None:
+def adapters_list(ctx: typer.Context) -> None:
     """List registered site adapters."""
+
+    if _services_factory is None:
+        state = ctx.obj if isinstance(ctx.obj, CliState) else CliState()
+        plugin_result = get_registry().load_entry_points(config=state.config)
+        for warning in plugin_result.warnings:
+            error_console.print(f"[yellow]warning:[/yellow] {warning}")
 
     entries = get_registry().list_supported_sites()
     if not entries:
@@ -201,6 +213,219 @@ def adapters_list() -> None:
             f"{metadata.default_min_request_delay_seconds:g}",
         )
     console.print(table)
+
+
+def _audit_credentials(
+    auth_mode: AuthMode, cfg: SiteAdapterConfig | None, status: str
+) -> tuple[str, str]:
+    if auth_mode is AuthMode.NONE:
+        if cfg is not None and cfg.cookie_file:
+            try:
+                records = load_cookie_file(Path(cfg.cookie_file))
+            except ConfigError as error:
+                return f"invalid cookie file ({error})", "fail"
+            return f"{len(records)} cookie(s) loaded", "ok"
+        return "none required", "ok"
+
+    if auth_mode is AuthMode.COOKIE_SESSION:
+        if cfg is None or not cfg.cookie_file:
+            if status == "disabled":
+                return "not configured (disabled)", "ok"
+            return "missing cookie_file", "fail" if status == "enabled" else "warn"
+        try:
+            records = load_cookie_file(Path(cfg.cookie_file))
+        except ConfigError as error:
+            return f"invalid cookie file ({error})", "fail"
+        return f"{len(records)} cookie(s) loaded", "ok"
+
+    if cfg is not None and cfg.api_key_env:
+        return "configured", "ok"
+    if status == "disabled":
+        return "not configured (disabled)", "ok"
+    return "missing credential", "fail" if status == "enabled" else "warn"
+
+
+def _audit_robots(
+    services: Services,
+    domains: tuple[str, ...],
+    *,
+    status: str,
+    check_robots: bool,
+) -> tuple[str, str]:
+    if not check_robots:
+        return "skipped (offline)", "ok"
+    if status == "disabled":
+        return "skipped (disabled)", "ok"
+    if not domains:
+        return "no domain", "fail"
+
+    inspections = [services.client.inspect_robots(f"https://{domain}/") for domain in domains]
+    failures = [
+        f"{domain}: {inspection.status}"
+        for domain, inspection in zip(domains, inspections, strict=True)
+        if not inspection.allowed
+    ]
+    if failures:
+        return ", ".join(failures), "fail"
+
+    delays = [
+        f"{inspection.crawl_delay:g}s"
+        for inspection in inspections
+        if inspection.crawl_delay is not None
+    ]
+    if delays:
+        return f"allowed (crawl-delay {', '.join(delays)})", "ok"
+    return "allowed", "ok"
+
+
+def _matching_config(
+    site_id: str,
+    meta: SiteMetadata | None,
+    configured: dict[str, SiteAdapterConfig],
+) -> SiteAdapterConfig | None:
+    if site_id in configured:
+        return configured[site_id]
+    if meta is not None:
+        known = {domain.strip().lower() for domain in meta.domains}
+        for cfg in configured.values():
+            if cfg.base_domain.strip().lower() in known:
+                return cfg
+    return None
+
+
+@app.command("audit")
+@guarded
+def audit_command(
+    ctx: typer.Context,
+    site: Annotated[str | None, typer.Option("--site", help="Audit a single adapter ID.")] = None,
+    check_robots: Annotated[
+        bool,
+        typer.Option(
+            "--check-robots",
+            help="Fetch and verify robots.txt for each active domain.",
+        ),
+    ] = False,
+) -> None:
+    """Audit active adapters, rate limits, credentials, and robots.txt compliance."""
+
+    services: Services = ctx.obj.services(strict_cookies=False)
+    try:
+        registered = {meta.id: meta for meta in services.registry.list_supported_sites()}
+        configured = services.config.site_adapters
+        all_ids = sorted(set(registered) | set(configured))
+
+        if site is not None:
+            if site not in all_ids:
+                raise UnsupportedSiteError(
+                    f"Unknown adapter {site!r}. Run 'manji adapters list' to see supported sites."
+                )
+            target_ids = [site]
+        else:
+            target_ids = all_ids
+
+        summary = Table(title="Global compliance settings")
+        summary.add_column("Setting", style="bold")
+        summary.add_column("Value")
+        summary.add_row(
+            "robots.txt enforcement",
+            "enabled" if services.config.network.respect_robots_txt else "disabled",
+        )
+        summary.add_row(
+            "Max concurrency per site",
+            str(services.config.rate_limits.max_concurrent_requests_per_site),
+        )
+        summary.add_row(
+            "Default request delay",
+            f"{services.config.rate_limits.default_request_delay_seconds:g}s",
+        )
+        summary.add_row(
+            "Log secret sanitization",
+            "enabled" if services.config.logging.sanitize_secrets else "disabled",
+        )
+        cache_cfg = services.config.cache
+        summary.add_row(
+            "HTTP cache",
+            (
+                f"{'enabled' if cache_cfg.enabled else 'disabled'} "
+                f"({cache_cfg.directory}, max {cache_cfg.max_size_mb} MB, "
+                f"{cache_cfg.retention_hours}h)"
+            ),
+        )
+        console.print(summary)
+
+        if not target_ids:
+            console.print("No adapters registered or configured.")
+            return
+
+        audit_table = Table(title="Adapter compliance audit")
+        audit_table.add_column("Site ID", style="bold")
+        audit_table.add_column("Status")
+        audit_table.add_column("Domains")
+        audit_table.add_column("Auth")
+        audit_table.add_column("Effective Delay (s)", justify="right")
+        audit_table.add_column("Credentials")
+        audit_table.add_column("Robots")
+        audit_table.add_column("Result")
+
+        has_failure = False
+        for site_id in target_ids:
+            meta = registered.get(site_id)
+            cfg = _matching_config(site_id, meta, configured)
+
+            if cfg is not None and not cfg.enabled:
+                status = "disabled"
+            elif meta is None:
+                status = "unregistered"
+            else:
+                status = "enabled"
+
+            domains = tuple(
+                dict.fromkeys(
+                    [
+                        *(meta.domains if meta is not None else ()),
+                        *([cfg.base_domain] if cfg is not None else ()),
+                    ]
+                )
+            )
+            auth_mode = (
+                meta.auth_mode
+                if meta is not None
+                else (cfg.auth_mode if cfg is not None else AuthMode.NONE)
+            )
+            effective_delay = max(
+                meta.default_min_request_delay_seconds if meta is not None else 0.0,
+                cfg.min_request_delay_seconds if cfg is not None else 0.0,
+            )
+
+            cred_note, cred_level = _audit_credentials(auth_mode, cfg, status)
+            robots_note, robots_level = _audit_robots(
+                services, domains, status=status, check_robots=check_robots
+            )
+
+            if effective_delay < 1.0 or cred_level == "fail" or robots_level == "fail":
+                result_label = "FAIL"
+                has_failure = True
+            elif status == "unregistered" or cred_level == "warn":
+                result_label = "WARN"
+            else:
+                result_label = "PASS"
+
+            audit_table.add_row(
+                site_id,
+                status,
+                ", ".join(domains) if domains else "-",
+                auth_mode.value,
+                f"{effective_delay:g}",
+                cred_note,
+                robots_note,
+                result_label,
+            )
+
+        console.print(audit_table)
+        if has_failure:
+            raise typer.Exit(code=4)
+    finally:
+        services.close()
 
 
 def _ranges_from_flags(

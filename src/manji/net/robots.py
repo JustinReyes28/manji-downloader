@@ -21,6 +21,18 @@ _CACHE_CONTROL = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
 RobotsFetcher = Callable[[str], httpx.Response]
 
 
+@dataclass(frozen=True, slots=True)
+class RobotsInspection:
+    """Outcome of inspecting a domain's ``robots.txt`` policy."""
+
+    origin: str
+    robots_url: str
+    allowed: bool
+    crawl_delay: float | None
+    status: str
+    detail: str
+
+
 @dataclass(slots=True)
 class _CacheEntry:
     parser: Protego | None
@@ -43,6 +55,11 @@ class RobotsCache:
         self._cache_seconds = cache_seconds
         self._entries: dict[str, _CacheEntry] = {}
         self._lock = threading.Lock()
+
+    def origin_for(self, url: str) -> tuple[str, str]:
+        """Return ``(origin, robots_url)`` for ``url``."""
+
+        return self._origin_key(url)
 
     def _origin_key(self, url: str) -> tuple[str, str]:
         parts = urlsplit(url)

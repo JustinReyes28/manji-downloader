@@ -127,21 +127,11 @@ def _read_document(path: Path) -> dict[str, object]:
 
 
 def _check_cookie_file(path_text: str, warnings: list[str]) -> None:
-    path = Path(path_text)
-    if not path.exists():
-        raise ConfigError(f"Cookie file not found: {path}")
-    if sys.platform == "win32":
-        warnings.append(
-            f"Cookie file {path} cannot be permission-checked on Windows; "
-            "restrict access with file-system ACLs."
-        )
-        return
-    mode = path.stat().st_mode & 0o777
-    if mode & 0o077:
-        raise ConfigError(
-            f"Cookie file {path} is accessible by other users (mode {mode:o}). "
-            "Run: chmod 600 <cookie-file>"
-        )
+    from manji.net.cookies import check_cookie_file_permissions
+
+    warning = check_cookie_file_permissions(Path(path_text))
+    if warning:
+        warnings.append(warning)
 
 
 def _expand_home(text: str, env: Mapping[str, str]) -> str:

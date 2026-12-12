@@ -34,6 +34,17 @@ class ChallengeDetectedError(ManjiError):
 
     exit_code = 4
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        domain: str | None = None,
+        url: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.domain = domain
+        self.url = url
+
 
 class RobotsDisallowedError(ManjiError):
     """robots.txt disallows the requested path."""

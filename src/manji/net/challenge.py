@@ -52,7 +52,11 @@ def raise_for_challenge(
     """Raise the challenge error when detected; otherwise raise a plain denial."""
 
     if is_challenge(status_code, headers, body):
-        raise ChallengeDetectedError(MANUAL_HANDOFF_MESSAGE.format(domain=domain, url=url))
+        raise ChallengeDetectedError(
+            MANUAL_HANDOFF_MESSAGE.format(domain=domain, url=url),
+            domain=domain,
+            url=url,
+        )
     raise AccessDeniedError(
         f"Access denied by {domain} with HTTP {status_code}. "
         "Verify your credentials or permissions; this request was not retried."

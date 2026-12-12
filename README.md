@@ -107,6 +107,7 @@ npm pack --dry-run
 manji                                  # Interactive wizard (requires a terminal)
 manji [--config path]
 manji adapters list
+manji audit [--site <id>] [--check-robots]
 manji info <series-url> [--episodes 1-12] [--ovas 0] [--movies 0] [--specials 0] \
   [--quality 1080p] [--sort biggest-size] [--verbose]
 manji retrieve <series-url> --episodes 1-12 --quality 1080p --sort biggest-size \
