@@ -7,18 +7,22 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from manji.adapters import AdapterRegistry, SourceAdapter
-from manji.config import AppConfig, LoadedConfig, load_config
+from manji.adapters import AdapterRegistry, SiteMetadata, SourceAdapter
+from manji.config import AppConfig, LoadedConfig, SiteAdapterConfig, load_config
 from manji.domain import Category, MediaItem, MediaVariant, SeriesCatalog
 from manji.download.downloader import Downloader, DownloadResult
-from manji.errors import ManjiError, SelectionError
+from manji.errors import ManjiError, SelectionError, UnsupportedSiteError
 from manji.export.links import SelectedVariant, export_links
-from manji.log import configure_logging
-from manji.net.client import CompliantClient, settings_from_config
+from manji.log import configure_logging, get_logger
+from manji.net.cache import HttpCache
+from manji.net.client import CompliantClient, domain_of, settings_from_config
+from manji.net.cookies import SiteCookieStore
 from manji.organize.filenames import FilenameContext, build_destination
 from manji.organize.sidecars import write_episode_sidecar, write_series_sidecar
 from manji.selection.ranges import parse_range
 from manji.selection.selector import SortCriterion, VariantSelector
+
+logger = get_logger("app")
 
 DEFAULT_TEMPLATE = (
     "{series_title}/{category}/{series_title} - Episode {episode_number} [{quality}].{ext}"
@@ -118,12 +122,32 @@ class Services:
         registry: AdapterRegistry | None = None,
         client: CompliantClient | None = None,
         configure: bool = True,
+        discover_plugins: bool = False,
+        strict_cookies: bool = True,
     ) -> Services:
         if configure:
             configure_logging(loaded.config.logging)
         settings = settings_from_config(loaded.config)
         active_registry = registry or AdapterRegistry()
-        active_client = client or CompliantClient(settings)
+        if client is not None:
+            active_client = client
+        else:
+            cache = HttpCache.from_config(loaded.config.cache)
+            cookie_store = SiteCookieStore.from_config(loaded.config, strict=strict_cookies)
+            active_client = CompliantClient(settings, cache=cache, cookie_store=cookie_store)
+        limiter = getattr(active_client, "limiter", None)
+        if limiter is not None:
+            for site_cfg in loaded.config.site_adapters.values():
+                if site_cfg.enabled:
+                    domain = site_cfg.base_domain.strip().lower()
+                    if domain:
+                        limiter.set_delay(domain, site_cfg.min_request_delay_seconds)
+        if discover_plugins:
+            plugin_result = active_registry.load_entry_points(
+                client=active_client, config=loaded.config
+            )
+            for warning in plugin_result.warnings:
+                logger.warning("%s", warning)
         return cls(
             loaded,
             active_registry,
@@ -139,23 +163,56 @@ class Services:
         registry: AdapterRegistry | None = None,
         client: CompliantClient | None = None,
         configure: bool = True,
+        discover_plugins: bool = False,
     ) -> Services:
         return cls.build(
             load_config(explicit=explicit),
             registry=registry,
             client=client,
             configure=configure,
+            discover_plugins=discover_plugins,
         )
 
     def close(self) -> None:
         if self.owns_client:
             self.client.close()
 
+    def reload_cookies(self) -> None:
+        """Reload per-site cookie files from disk."""
+
+        self.client.reload_cookies()
+
+    def _site_config_for(self, metadata: SiteMetadata, series_url: str) -> SiteAdapterConfig | None:
+        direct = self.config.site_adapters.get(metadata.id)
+        if direct is not None:
+            return direct
+        url_domain = domain_of(series_url)
+        known_domains = {domain.strip().lower() for domain in metadata.domains}
+        for site_cfg in self.config.site_adapters.values():
+            configured_domain = site_cfg.base_domain.strip().lower()
+            if configured_domain == url_domain or configured_domain in known_domains:
+                return site_cfg
+        return None
+
     def resolve_catalog(self, series_url: str) -> tuple[SourceAdapter, SeriesCatalog]:
         adapter = self.registry.resolve_for_url(series_url)
         from manji.adapters import Target
 
-        adapter.validate_access(Target.for_url(series_url, adapter.get_site_metadata()))
+        metadata = adapter.get_site_metadata()
+        site_cfg = self._site_config_for(metadata, series_url)
+        if site_cfg is not None and not site_cfg.enabled:
+            raise UnsupportedSiteError(f"Adapter {metadata.id!r} is disabled in configuration.")
+
+        effective_delay = max(
+            metadata.default_min_request_delay_seconds,
+            site_cfg.min_request_delay_seconds if site_cfg is not None else 0.0,
+        )
+        domain = domain_of(series_url)
+        limiter = getattr(self.client, "limiter", None)
+        if domain and limiter is not None and effective_delay > limiter.get_delay(domain):
+            limiter.set_delay(domain, effective_delay)
+
+        adapter.validate_access(Target.for_url(series_url, metadata))
         return adapter, adapter.resolve_series_catalog(series_url)
 
     def resolve_plan(

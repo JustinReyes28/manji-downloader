@@ -20,9 +20,10 @@ Manji Downloader follows a pipelined, layered architecture. When a user pastes a
 
 ### 2.1 CLI Parser & Interactive Prompt Engine
 
-- **Responsibility:** Ingest command-line arguments, manage the `manji` interactive terminal wizard, validate episode range syntax, and dispatch commands to core controllers.
+- **Responsibility:** Ingest command-line arguments, manage the `manji` interactive terminal wizard, validate episode range syntax, audit compliance readiness (`manji audit`), and dispatch commands to core controllers.
 - **Key Functions:**
-    - **Interactive Wizard:** Prompts the user to paste an anime series URL, displays the automatically detected site adapter and discovered item counts (Main Episodes, OVAs, Movies, Specials), accepts range inputs (e.g., `1-12` or `0` for none), and presents quality/sorting choices.
+    - **Interactive Wizard:** Prompts the user to paste an anime series URL, displays the automatically detected site adapter and discovered item counts (Main Episodes, OVAs, Movies, Specials), accepts range inputs (e.g., `1-12` or `0` for none), presents quality/sorting choices, renders a detailed table of selected variants (resolution, container, size, upload date, downloads), and handles interactive challenge handoff.
+    - **Compliance Audit (`manji audit`):** Inspects global compliance settings, configured/registered adapters, effective request delays (`>= 1.0s`), credential/cookie hygiene, and optional live `robots.txt` checks (`--check-robots`).
     - **Range Expression Parser:** Parses and validates range strings (`1-24`, `1-1`, comma-separated lists, or `0`) against the total available items in each category.
     - **Configuration Merging:** Merges CLI flags, interactive choices, per-site adapter settings, and global configuration defaults.
 
@@ -33,6 +34,7 @@ Manji Downloader follows a pipelined, layered architecture. When a user pastes a
 - **Responsibility:** Enable universal compatibility across multiple anime platforms by dynamically routing incoming URLs to the appropriate site module and normalizing the results.
 - **Adapter Registry Functions:**
     - `register(adapter)`: Registers a site adapter into the active runtime catalog.
+    - `load_entry_points()`: Discovers and instantiates external adapter plugins registered under the `manji.adapters` Python entry-point group (supporting adapter classes, factories, or pre-built instances, logging warnings without crashing on broken plugins).
     - `resolve_for_url(url)`: Matches the pasted URL's domain and path pattern against registered adapters and returns the matching handler (or a clear unsupported-site message).
     - `list_supported_sites()`: Returns metadata on all registered site adapters, their supported URL patterns, and authentication requirements.
 - **Source Adapter Interface Contract (Implemented per Site):**
@@ -42,7 +44,7 @@ Manji Downloader follows a pipelined, layered architecture. When a user pastes a
     - `resolve_series_catalog(series_url)`: Queries the site's authorized endpoints to return a normalized `SeriesCatalog` containing the series title and categorized lists of `Episodes`, `OVAs`, `Movies`, and `Specials`.
     - `resolve_episode_variants(episode_item)`: Queries the site's authorized endpoints for a specific episode to return normalized `MediaVariant` objects (resolution/quality tag, container format, byte size, upload timestamp, download count, and direct URL).
 - **Onboarding New Sites Later Down the Road:**
-    - Adding support for a new anime site requires only creating a new adapter class implementing the protocol above and registering its host patterns—no changes are required in the CLI prompt engine, quality sorter, or downloader. Third-party adapters can later ship as separate Python packages that register through the `manji.adapters` entry-point group.
+    - Adding support for a new anime site requires only creating a new adapter class implementing the protocol above and registering its host patterns—no changes are required in the CLI prompt engine, quality sorter, or downloader. Third-party adapters can ship as separate Python packages that register through the `manji.adapters` entry-point group.
 
 <!-- TODO: document approved access method for this source. -->
 
@@ -82,11 +84,12 @@ In the Python implementation, `SourceAdapter` is a `typing.Protocol` with synchr
 
 ### 2.6 Cache Layer
 
-- **Responsibility:** Minimize redundant network roundtrips across supported sites by caching normalized series catalogs, episode variant lists, and `robots.txt` records.
+- **Responsibility:** Minimize redundant network roundtrips across supported sites by caching public `GET` responses (series catalogs, episode variant lists) and `robots.txt` records.
 - **Key Functions:**
-    - Cache validation using `ETag` and `Last-Modified` HTTP headers.
-    - robots.txt policy caching respecting `Cache-Control` max-age per domain.
-    - Local cache eviction policies based on TTL and disk usage quotas.
+    - On-disk conditional HTTP response cache (`HttpCache`) supporting `ETag`/`If-None-Match`, `Last-Modified`/`If-Modified-Since`, and `Cache-Control: max-age` freshness hits with `304 Not Modified` revalidation.
+    - Privacy guards that refuse caching requests carrying `Authorization`/`Cookie` headers or sensitive query parameters (`token`, `sig`, `auth`, `key`, etc.), as well as responses with `Set-Cookie` or `Cache-Control: no-store` / `private`.
+    - `robots.txt` policy caching (`RobotsCache`) respecting `Cache-Control` max-age per domain and checked before serving cached hits.
+    - Local cache eviction policies based on TTL (`retention_hours`) and disk usage quotas (`max_size_mb` LRU eviction).
 
 ### 2.7 Downloader & Batch Link Exporter (links.txt)
 
@@ -137,11 +140,11 @@ Because Manji Downloader is designed to interact with diverse external hosts ove
 ### Permitted Authentication & Ingestion Paths
 
 1. **Official Site APIs:** Preferred channel whenever a supported anime platform provides a documented developer or catalog API.
-2. **User-Provided Session Cookies:** Where personal account access is authorized, users may supply their own exported browser session cookies per site in a protected local configuration file.
+2. **User-Provided Session Cookies (`SiteCookieStore`):** Where personal account access is authorized, users may supply their own exported Netscape or JSON browser session cookies per site in a protected local configuration file (`chmod 600` enforced on POSIX). Cookies are isolated strictly to each configured `base_domain`, stripped on cross-origin redirects, and excluded from logs and disk caches.
 3. **Manual Browser Handoff:**
-    - If a supported site presents an interactive verification prompt, Cloudflare interstitial, CAPTCHA, or re-authentication challenge, Manji Downloader immediately halts automated requests for that domain.
-    - The system displays a clear message directing the user to open the URL in their standard desktop web browser to satisfy the challenge or authenticate manually.
-    - Once completed, the user updates their local session tokens or cookies, allowing `manji` to resume normally.
+    - If a supported site presents an interactive verification prompt, Cloudflare interstitial, CAPTCHA, or re-authentication challenge, Manji Downloader immediately halts automated requests for that domain without retrying.
+    - In non-interactive commands, `manji` exits immediately with the manual browser-handoff URL and exit code `4`.
+    - In the interactive wizard, `manji` pauses and prompts the user to open the URL in their standard desktop web browser, complete the challenge or authenticate manually, update their local session cookies, and confirm resume (`Services.reload_cookies()` reloads cookies for one follow-up attempt without looping).
 4. **Respect for Robots.txt and Terms of Service:**
     - Every domain interaction checks for `robots.txt` directives prior to querying series catalogs or episode links.
     - If an endpoint or user-agent is disallowed by `robots.txt`, the operation aborts with a descriptive status code.

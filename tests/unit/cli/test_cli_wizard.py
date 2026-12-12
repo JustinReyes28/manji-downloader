@@ -224,3 +224,141 @@ def test_services_close_only_closes_owned_clients() -> None:
     )
     services.close()
     assert client.closed is False
+
+
+def test_wizard_renders_rich_variant_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rich.console import Console
+
+    recorded = Console(record=True, width=160)
+    monkeypatch.setattr(wizard, "console", recorded)
+
+    services = FakeServices()
+    _scripted(
+        monkeypatch,
+        [
+            "https://mock.test/series/x",
+            "1-1",
+            "0",
+            "0",
+            "0",
+            "1080p",
+            SortCriterion.LATEST,
+            wizard.Action.EXPORT.value,
+            True,
+        ],
+    )
+    wizard.run_wizard(services)  # type: ignore[arg-type]
+    rendered = recorded.export_text()
+    assert "Selected items" in rendered
+    assert "1080p" in rendered
+    assert "mkv" in rendered
+    assert "10 B" in rendered
+    assert "2024-01-01" in rendered
+    assert "Total size:" in rendered
+
+
+def test_wizard_challenge_handoff_decline_returns_exit_four(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from manji.errors import ChallengeDetectedError
+
+    class ChallengeAdapter(FakeAdapter):
+        def resolve_series_catalog(self, series_url: str) -> SeriesCatalog:
+            raise ChallengeDetectedError(
+                "Challenge on mock.test",
+                domain="mock.test",
+                url=series_url,
+            )
+
+    services = FakeServices()
+    services.registry = type("Reg", (), {"resolve_for_url": lambda self, url: ChallengeAdapter()})()
+    _scripted(
+        monkeypatch,
+        [
+            "https://mock.test/series/x",
+            False,  # decline browser handoff resume
+        ],
+    )
+    assert wizard.run_interactive(services) == 4  # type: ignore[arg-type]
+
+
+def test_wizard_challenge_handoff_reload_cookies_and_retry_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from manji.errors import ChallengeDetectedError
+
+    attempts = {"catalog": 0, "reloaded": 0}
+
+    class FlakyChallengeAdapter(FakeAdapter):
+        def resolve_series_catalog(self, series_url: str) -> SeriesCatalog:
+            attempts["catalog"] += 1
+            if attempts["catalog"] == 1:
+                raise ChallengeDetectedError(
+                    "Challenge on mock.test",
+                    domain="mock.test",
+                    url=series_url,
+                )
+            return plan().catalog
+
+    class ReloadingServices(FakeServices):
+        def reload_cookies(self) -> None:
+            attempts["reloaded"] += 1
+
+    services = ReloadingServices()
+    services.registry = type(
+        "Reg", (), {"resolve_for_url": lambda self, url: FlakyChallengeAdapter()}
+    )()
+    _scripted(
+        monkeypatch,
+        [
+            "https://mock.test/series/x",
+            True,  # confirm challenge solved -> reload cookies & retry once
+            "1-1",
+            "0",
+            "0",
+            "0",
+            "1080p",
+            SortCriterion.LATEST,
+            wizard.Action.EXPORT.value,
+            True,
+        ],
+    )
+    assert wizard.run_interactive(services) == 0  # type: ignore[arg-type]
+    assert attempts["catalog"] == 2
+    assert attempts["reloaded"] == 1
+    assert services.exported is True
+
+
+def test_wizard_challenge_handoff_does_not_loop_on_second_challenge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from manji.errors import ChallengeDetectedError
+
+    attempts = {"catalog": 0}
+
+    class PersistentChallengeAdapter(FakeAdapter):
+        def resolve_series_catalog(self, series_url: str) -> SeriesCatalog:
+            attempts["catalog"] += 1
+            raise ChallengeDetectedError(
+                "Challenge on mock.test",
+                domain="mock.test",
+                url=series_url,
+            )
+
+    class ReloadingServices(FakeServices):
+        def reload_cookies(self) -> None:
+            return None
+
+    services = ReloadingServices()
+    services.registry = type(
+        "Reg", (), {"resolve_for_url": lambda self, url: PersistentChallengeAdapter()}
+    )()
+    _scripted(
+        monkeypatch,
+        [
+            "https://mock.test/series/x",
+            True,
+        ],
+    )
+    assert wizard.run_interactive(services) == 4  # type: ignore[arg-type]
+    assert attempts["catalog"] == 2

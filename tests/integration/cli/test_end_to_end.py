@@ -325,3 +325,45 @@ def test_cli_never_contacts_non_loopback_hosts(wired, tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert is_loopback_host("127.0.0.1")
     assert not is_loopback_host("mock-json.test")
+
+
+def test_audit_check_robots_passes_with_crawl_delay(
+    wired, mock_json_site: MockSite, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rich.console import Console
+
+    from manji.cli import app as cli_app
+
+    monkeypatch.setattr(cli_app, "console", Console(width=220))
+    config_path = write_config(tmp_path)
+    result = runner.invoke(
+        app,
+        ["--config", str(config_path), "audit", "--site", "mock_json", "--check-robots"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "mock_json" in result.output
+    assert "PASS" in result.output
+    assert mock_json_site.hits("/robots.txt") >= 1
+
+
+def test_audit_check_robots_fails_when_disallowed_or_unavailable(
+    wired, mock_json_site: MockSite, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rich.console import Console
+
+    from manji.cli import app as cli_app
+
+    monkeypatch.setattr(cli_app, "console", Console(width=220))
+    mock_json_site.static(
+        "/robots.txt",
+        body="User-agent: *\nDisallow: /\n",
+        headers={"Content-Type": "text/plain"},
+    )
+    config_path = write_config(tmp_path)
+    result = runner.invoke(
+        app,
+        ["--config", str(config_path), "audit", "--site", "mock_json", "--check-robots"],
+    )
+    assert result.exit_code == 4
+    assert "FAIL" in result.output
+    assert "disallowed" in result.output

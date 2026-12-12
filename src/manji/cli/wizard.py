@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -12,7 +13,7 @@ from rich.table import Table
 
 from manji.app import RangeSelection, ResolvedPlan, Services
 from manji.domain import CATEGORY_ORDER
-from manji.errors import ManjiError
+from manji.errors import ChallengeDetectedError, ManjiError
 from manji.selection.selector import SortCriterion
 
 console = Console()
@@ -63,6 +64,19 @@ def _quality_choices(configured: list[str]) -> list[str]:
     return choices
 
 
+def _format_size(size_bytes: int) -> str:
+    if size_bytes < 0:
+        return "-"
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    value = float(size_bytes)
+    for unit in ("KB", "MB", "GB", "TB"):
+        value /= 1024.0
+        if value < 1024.0 or unit == "TB":
+            return f"{value:.1f} {unit}"
+    return f"{size_bytes} B"  # pragma: no cover
+
+
 def _category_summary(plan: ResolvedPlan) -> None:
     table = Table(title=plan.catalog.title)
     table.add_column("Category")
@@ -76,11 +90,37 @@ def _category_summary(plan: ResolvedPlan) -> None:
             str(plan.catalog.count(category)),
         )
     console.print(table)
+
+    detail = Table(title="Selected items")
+    detail.add_column("Category")
+    detail.add_column("No.", justify="right")
+    detail.add_column("Title")
+    detail.add_column("Quality")
+    detail.add_column("Format")
+    detail.add_column("Size", justify="right")
+    detail.add_column("Uploaded")
+    detail.add_column("Downloads", justify="right")
+    total_bytes = 0
+    for entry in plan.selection:
+        total_bytes += max(0, entry.variant.size_bytes)
+        detail.add_row(
+            entry.category.display_name,
+            f"{entry.item.number:02d}",
+            entry.item.title,
+            entry.variant.quality,
+            entry.variant.container,
+            _format_size(entry.variant.size_bytes),
+            entry.variant.uploaded_at.date().isoformat() if entry.variant.uploaded_at else "-",
+            f"{entry.variant.download_count:,}",
+        )
+    console.print(detail)
+
     console.print(
         f"Source: [bold]{plan.catalog.site_id}[/bold] | "
         f"Quality: [bold]{plan.quality or BEST}[/bold] | "
         f"Sort: [bold]{plan.sort.value}[/bold] | "
-        f"Items: [bold]{plan.total}[/bold]"
+        f"Items: [bold]{plan.total}[/bold] | "
+        f"Total size: [bold]{_format_size(total_bytes)}[/bold]"
     )
 
 
@@ -107,6 +147,29 @@ def _validate_url(value: str) -> bool | str:
     return True
 
 
+def _run_with_handoff[T](services: Services, operation: Callable[[], T]) -> T:
+    try:
+        return operation()
+    except ChallengeDetectedError as error:
+        console.print(f"[yellow]challenge:[/yellow] {error}")
+        if error.url:
+            console.print(f"Open in browser: [bold]{error.url}[/bold]")
+        resume = bool(
+            _ask(
+                questionary.confirm(
+                    "Have you completed the challenge in your browser and updated your local "
+                    "session cookies? Resume now?",
+                    default=False,
+                )
+            )
+        )
+        if not resume:
+            raise
+        if hasattr(services, "reload_cookies"):
+            services.reload_cookies()
+        return operation()
+
+
 def run_wizard(services: Services) -> WizardResult:
     """Prompt the user for a full retrieval plan."""
 
@@ -116,7 +179,7 @@ def run_wizard(services: Services) -> WizardResult:
     metadata = adapter.get_site_metadata()
     console.print(f"Detected adapter: [bold]{metadata.display_name}[/bold] ({metadata.id})")
 
-    catalog = adapter.resolve_series_catalog(series_url)
+    catalog = _run_with_handoff(services, lambda: adapter.resolve_series_catalog(series_url))
     console.print(
         "Found: "
         + " | ".join(
@@ -141,11 +204,14 @@ def run_wizard(services: Services) -> WizardResult:
         )
     )
 
-    plan = services.resolve_plan(
-        series_url,
-        ranges=ranges,
-        quality=None if quality_choice == BEST else quality_choice,
-        sort=sort_choice,  # type: ignore[arg-type]
+    plan = _run_with_handoff(
+        services,
+        lambda: services.resolve_plan(
+            series_url,
+            ranges=ranges,
+            quality=None if quality_choice == BEST else quality_choice,
+            sort=sort_choice,  # type: ignore[arg-type]
+        ),
     )
     _category_summary(plan)
 

@@ -54,6 +54,7 @@ class MockSite:
 
     routes: dict[str, Route] = field(default_factory=dict)
     requests: list[tuple[str, str]] = field(default_factory=list)
+    request_headers: list[tuple[str, str, dict[str, str]]] = field(default_factory=list)
     _server: ThreadingHTTPServer | None = None
     _thread: threading.Thread | None = None
 
@@ -111,6 +112,13 @@ class MockSite:
                 parsed = urlsplit(self.path)
                 path = parsed.path
                 outer.requests.append((method, self.path))
+                outer.request_headers.append(
+                    (
+                        method,
+                        self.path,
+                        {key.lower(): value for key, value in self.headers.items()},
+                    )
+                )
                 route = outer.routes.get(path)
                 if route is None:
                     body = b"not found"
@@ -128,14 +136,26 @@ class MockSite:
                     if key.lower() not in {"content-length", "content-range"}
                 }
                 range_header = self.headers.get("Range", "")
+                if status == 200 and not range_header:
+                    lowered_resp = {key.lower(): value for key, value in headers.items()}
+                    if_none_match = self.headers.get("If-None-Match")
+                    if_modified_since = self.headers.get("If-Modified-Since")
+                    etag = lowered_resp.get("etag")
+                    last_modified = lowered_resp.get("last-modified")
+                    if (if_none_match and etag and if_none_match == etag) or (
+                        if_modified_since and last_modified and if_modified_since == last_modified
+                    ):
+                        status = 304
+                        payload = b""
                 if status == 200 and range_header.startswith("bytes=") and payload:
                     status, headers, payload = _apply_range(range_header, payload, headers)
                 self.send_response(status)
                 for key, value in headers.items():
                     self.send_header(key, value)
-                self.send_header("Content-Length", str(len(payload)))
+                if status != 304:
+                    self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
-                if method != "HEAD":
+                if method != "HEAD" and status != 304:
                     self.wfile.write(payload)
 
             def do_GET(self) -> None:
