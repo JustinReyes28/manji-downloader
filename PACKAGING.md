@@ -1,8 +1,8 @@
 # Manji Downloader — Packaging & Distribution
 
-> **Publishing status:** live. `0.1.0` is on npm; `0.1.1` adds PyPI. Publishing
-> uses npm **trusted publishing (OIDC)** — no long-lived npm token is stored.
-> See [docs/PUBLISHING.md](docs/PUBLISHING.md) for the release checklist.
+> **Publishing status:** npm `0.1.1` is live with provenance via **trusted
+> publishing (OIDC)** — no long-lived npm token is stored. PyPI is pending
+> trusted-publisher registration on `pypi.org`; see [docs/PUBLISHING.md](docs/PUBLISHING.md) for the release checklist.
 
 ## Channels
 
@@ -103,7 +103,8 @@ The script copies the binary and writes a `package.json` with the matching
 4. Generate `npm/platforms/<platform>/package.json` for each artifact and copy the binary next to it.
 5. Publish each platform package with `npm publish --access public --provenance`.
 6. Publish the root `manji-downloader` package.
-7. Smoke-test `npx -y manji-downloader@<version> --version` on at least one runner per OS family.
+7. Package standalone `.tar.gz`/`.zip` archives plus `SHA256SUMS.txt` (`scripts/package_release_archives.py`) and upload them to the GitHub Release for the tag.
+8. Smoke-test `npx -y manji-downloader@<version> version` on Linux, macOS, and Windows.
 
 ### npm authentication: trusted publishing (OIDC)
 
@@ -138,6 +139,6 @@ publish within 2 days or it expires, so configure it immediately before tagging.
 
 - `npm test` runs `node --test test/npm/wrapper.test.js` and covers launcher resolution, argument forwarding, exit codes, and missing-platform messages.
 - `npm pack --dry-run` verifies the root package contains only intended files.
-- Install the packed tarball in a temporary directory and run `npx --yes ./manji-downloader-<version>.tgz --version`.
+- Install the packed tarball in a temporary directory and run `npx --yes ./manji-downloader-<version>.tgz version`.
 - Run the built binary with `manji version` on every supported OS.
 - Verify version sync between `pyproject.toml` and all npm packages.

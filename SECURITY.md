@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Manji Downloader is currently pre-release and has no published versions. Security fixes are applied to the `main` branch only.
+`0.1.x` pre-release versions are published on npm. Security fixes are applied to the `main` branch and released as patch versions.
 
 ## Reporting a Vulnerability
 

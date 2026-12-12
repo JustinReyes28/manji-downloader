@@ -57,7 +57,6 @@ jobs:
         with:
           # Must match the release workflow: trusted publishing needs npm >= 11.5.1.
           node-version: "24"
-          package-manager-cache: false
       - uses: astral-sh/setup-uv@v5
       - name: Launcher tests
         run: npm test

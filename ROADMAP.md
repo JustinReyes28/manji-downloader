@@ -6,7 +6,7 @@ This document outlines the planned progression of **Manji Downloader** from its 
 
 The objective of the MVP is to establish the universal **Source Adapter Registry**, the interactive `manji` CLI wizard, and the core downloading/link-export pipeline.
 
-**Status:** Phases 1–5 of the implementation plan are complete. The package, contracts, configuration, selection engine, compliance HTTP layer, downloader, link exporter, organizer, CLI commands, wizard, and packaging all exist and are covered by tests against synthetic mock adapters. **npm `0.1.0` is published** and installable via `npx manji-downloader`. `0.1.1` is prepared in the repository (trusted publishing, PyPI job enabled) but not yet released. The MVP is still **not** useful to end users, because no production site adapter exists — that is the remaining blocker below.
+**Status:** Phases 1–5 of the implementation plan are complete. The package, contracts, configuration, selection engine, compliance HTTP layer, downloader, link exporter, organizer, CLI commands, wizard, and packaging all exist and are covered by tests against synthetic mock adapters. **npm `0.1.1` is published** via OIDC trusted publishing with provenance and installable via `npx manji-downloader`. PyPI trusted publishing is configured in CI (`PYPI_ENABLED=true`, `pypi` environment) and is pending pending-publisher registration on `pypi.org`. The MVP is still **not** useful to end users, because no production site adapter exists — that is the remaining blocker below.
 
 ### Completed
 
@@ -18,7 +18,7 @@ The objective of the MVP is to establish the universal **Source Adapter Registry
 - Streaming downloader with atomic writes, Range resume, and conflict policies.
 - Unit, integration, and CLI end-to-end tests using only loopback mock servers.
 - PyPI/npm packaging, version-sync checks, and a tag-driven release workflow.
-- **Distribution go-live:** `manji-downloader` and its five platform packages are published on npm, installable with `npx manji-downloader` and `npm install -g manji-downloader`. Releases use npm trusted publishing (OIDC), so no long-lived npm token is stored.
+- **Distribution go-live:** `manji-downloader@0.1.1` and its five platform packages are published on npm with provenance, installable with `npx manji-downloader` and `npm install -g manji-downloader`. Releases use npm trusted publishing (OIDC), so no long-lived npm token is stored. PyPI trusted publishing is wired in CI and awaiting pending-publisher registration on `pypi.org`.
 
 ### Remaining
 

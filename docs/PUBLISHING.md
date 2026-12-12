@@ -5,25 +5,26 @@ how a release is cut, and what still needs manual cleanup. It exists because
 release mistakes here are expensive — npm versions are effectively permanent, and
 a half-published release breaks `npx` for some platforms.
 
-**Current status: npm `0.1.0` is PUBLIC and installable. `0.1.1` is prepared in
-the repository but NOT yet released — it is waiting on two browser-only,
-2FA-gated setup steps described in §4.1.**
+**Current status: npm `0.1.1` is PUBLIC and installable via OIDC trusted publishing
+with provenance. `publish-python` failed with `invalid-publisher` on `v0.1.1`
+because the PyPI pending publisher is not yet registered on `pypi.org` (one
+browser-only, 2FA-gated setup step in §4.1).**
 
 ```bash
-npx manji-downloader version      # -> works today, 0.1.0
-npm install -g manji-downloader   # -> works today, 0.1.0
+npx manji-downloader version      # -> works today, 0.1.1
+npm install -g manji-downloader   # -> works today, 0.1.1
 ```
 
-Release run: <https://github.com/JustinReyes28/manji-downloader/actions/runs/42598433091>
+Release run: <https://github.com/JustinReyes28/manji-downloader/actions/runs/42720663771>
 
 | Package | Version |
 | --- | --- |
-| `manji-downloader` | 0.1.0 |
-| `manji-downloader-win32-x64` | 0.1.0 |
-| `manji-downloader-darwin-x64` | 0.1.0 |
-| `manji-downloader-darwin-arm64` | 0.1.0 |
-| `manji-downloader-linux-x64` | 0.1.0 |
-| `manji-downloader-linux-arm64` | 0.1.0 |
+| `manji-downloader` | 0.1.1 |
+| `manji-downloader-win32-x64` | 0.1.1 |
+| `manji-downloader-darwin-x64` | 0.1.1 |
+| `manji-downloader-darwin-arm64` | 0.1.1 |
+| `manji-downloader-linux-x64` | 0.1.1 |
+| `manji-downloader-linux-arm64` | 0.1.1 |
 
 ### Follow-ups from the first release
 
@@ -36,11 +37,11 @@ Release run: <https://github.com/JustinReyes28/manji-downloader/actions/runs/425
   verifying that the token could publish unattended. It is unrelated to the
   project and should be deleted from npmjs.com (Packages → delete), which needs
   an interactive 2FA confirmation.
-- **The bootstrap token must be revoked.** It was pasted into a chat transcript in
-  plaintext and is therefore public. Revoke `manji-downloader-ci` at
-  <https://www.npmjs.com/settings/justinreyes28/tokens> and delete the
-  `NPM_TOKEN` secret once the first OIDC release is green. See §4.4 for the
-  fallback if OIDC has trouble.
+- **Revoke the bootstrap token.** The `NPM_TOKEN` secret has already been
+  removed from GitHub Actions (`0.1.1` shipped via OIDC trusted publishing),
+  but the old `manji-downloader-ci` token was pasted into a chat transcript in
+  plaintext and should still be revoked at
+  <https://www.npmjs.com/settings/justinreyes28/tokens>.
 
 ---
 
@@ -118,16 +119,22 @@ would fail with "missing platform package" until the platform packages appeared.
 2. `binaries` — five runners build PyInstaller binaries and generate platform
    packages as artifacts.
 3. `publish-python` — builds the wheel/sdist and publishes to PyPI via trusted
-   publishing.
-4. `publish-npm` — downloads all five platform artifacts, publishes each
-   platform package, then publishes the root launcher.
+   publishing (when `vars.PYPI_ENABLED == 'true'`).
+4. `publish-npm` — downloads all five platform artifacts, preflights OIDC trust
+   for all six packages, publishes each platform package, then publishes the root
+   launcher with provenance.
+5. `github-release` — packages standalone `.tar.gz`/`.zip` archives plus
+   `SHA256SUMS.txt` and attaches them to the GitHub Release for the tag.
+6. `smoke-test-npm` — runs `npx -y manji-downloader@<version> version` across
+   Linux, macOS, and Windows after `publish-npm`.
 
 ### Fix applied
 
 `NODE_AUTH_TOKEN` was previously set only on the final publish step, so the five
-platform publishes would have failed with `E401`. It is now set at the job level
-so every publish step authenticates, and the workflow fails loudly if a platform
-artifact is missing instead of publishing a partial release.
+platform publishes would have failed with `E401`. It is now replaced by OIDC
+trusted publishing across all six packages, with a read-only OIDC preflight
+exchange before publishing anything and loud failures if any platform artifact
+is missing.
 
 ---
 
@@ -138,14 +145,15 @@ PyPI. No long-lived registry token is stored.
 
 ### 4.1 Prerequisites (one-time, browser only)
 
-> **These two steps cannot be automated.** npm's own API documentation states
-> that `POST /-/package/{package}/trust` requires a valid `npm-otp` on every
-> call and that granular tokens with `bypass_2fa: true` are rejected with
-> `403 Forbidden` for trusted-publisher configuration. There is no
-> non-interactive path, and no agent can complete these.
+> **Trusted-publisher configuration cannot be automated.** npm's own API
+> documentation states that `POST /-/package/{package}/trust` requires a valid
+> `npm-otp` on every call and that granular tokens with `bypass_2fa: true` are
+> rejected with `403 Forbidden` for trusted-publisher configuration. There is no
+> non-interactive path, and no agent can complete this.
 
-**npm — a trusted publisher on each of the six packages.** Open each package on
-npmjs.com → **Settings → Trusted Publisher → GitHub Actions**:
+**npm — trusted publishers are already configured and verified on `v0.1.1`.**
+Each of the six packages on npmjs.com (**Settings → Trusted Publisher → GitHub
+Actions**) is bound to:
 
 | Field | Value |
 | --- | --- |
@@ -170,16 +178,18 @@ Notes that have bitten before:
 
 - Connections **cannot be edited** — delete and recreate on any typo.
 - A new connection must complete its first successful publish **within 2 days**
-  or it expires. Configure immediately before tagging.
+  or it expires.
 - OIDC needs **npm ≥ 11.5.1 / Node ≥ 22.14**. The workflow uses Node 24 and
   asserts the npm version.
 - `npm whoami` does **not** verify trusted publishing. Only an actual publish
   does.
 
-**PyPI — a trusted publisher.** PyPI → Publishing → add a pending publisher with
-owner `JustinReyes28`, repository `manji-downloader`, workflow `release.yml`,
-environment `pypi`. The matching GitHub environment exists, and the workflow's
-`publish-python` job is enabled by the repository variable `PYPI_ENABLED=true`.
+**PyPI — pending-publisher registration remains.** PyPI → Publishing → add a
+pending publisher with owner `JustinReyes28`, repository `manji-downloader`,
+workflow `release.yml`, environment `pypi`. The matching GitHub `pypi`
+environment and repository variable `PYPI_ENABLED=true` already exist; `v0.1.1`
+failed `invalid-publisher` only because the `pypi.org` side has not been
+registered yet.
 
 ### 4.2 Cut the release
 
